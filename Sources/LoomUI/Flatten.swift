@@ -1,5 +1,6 @@
-import AppKit
+import Foundation
 import LoomCore
+import LoomCoreAnimationCA
 
 enum DrawOp {
     case fill(CGRect, CGColor, CGFloat, ellipse: Bool)
@@ -103,12 +104,11 @@ final class FlatLayer: LoomLayer {
 
     override func render(in context: CGContext) {
         guard let scene, let picture = scene.picture else { return super.render(in: context) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        LoomLayerTransaction.begin(animated: false)
         super.contents = picture
         super.render(in: context)
         super.contents = nil
-        CATransaction.commit()
+        LoomLayerTransaction.commit()
     }
     #else
     var isPainted: Bool { paintedContents != nil }
@@ -171,26 +171,6 @@ final class FlatLayer: LoomLayer {
         swap(&removed, &overlays)
         for o in removed { o?.removeFromSuperlayer() }
     }
-
-    func orderOverlays(above lifted: [CALayer?]) {
-        guard !overlays.isEmpty else { return }
-        var chain: [CALayer] = []
-        for (i, l) in lifted.enumerated() {
-            if let l, l.superlayer === self { chain.append(l) }
-            if i < overlays.count, let o = overlays[i] { chain.append(o) }
-        }
-        guard chain.count > 1, let subs = sublayers else { return }
-        var last = subs.firstIndex(of: chain[0]) ?? 0
-        for i in 1..<chain.count {
-            let at = subs.firstIndex(of: chain[i]) ?? -1
-            if at > last && at >= 0 {
-                last = at
-                continue
-            }
-            insertSublayer(chain[i], above: chain[i - 1])
-            return orderOverlays(above: lifted)
-        }
-    }
 }
 
 enum Flattener {
@@ -220,6 +200,18 @@ enum Flattener {
         guard !e.children.isEmpty, s.background != nil, case .record = s.corners, e.kind != .text, e.kind != .circle, e.kind != .image, e.kind != .svg, !e.kind.isTransparent else { return false }
         guard s.opacity == 1, s.borderWidth == 0, s.borderSides == .null, s.pathData.isEmpty, let radii = LoomCornerRadii(s.corners, fallback: s.cornerRadius), radii.drawn, radii.uniform != nil else { return false }
         return onlyText(e) && hasFlatStyles(e, scope: .drawnRoot)
+    }
+
+    static func isInsideDrawing(_ e: Element) -> Bool {
+        var next = e.parent
+        while let x = next, !x.kind.isScroll {
+            if !x.kind.isTransparent {
+                if isDrawnTextBox(x) { return true }
+                if x.layoutParentKind == .list || x.layoutParentKind == .hlist { return isFlattenable(x) }
+            }
+            next = x.parent
+        }
+        return false
     }
 
     private static func onlyText(_ e: Element) -> Bool {

@@ -15,12 +15,12 @@ extension GPUIMirrorHook {
 }
 
 struct GPUIMirrorFrame {
-    let parts: [Data]
+    let parts: [NSData]
     let natives: [CGRect]
     let animates: Bool
     var isUnchanged = false
-    var data: Data { parts.reduce(into: Data()) { $0.append($1) } }
-    var byteCount: Int { parts.reduce(0) { $0 + $1.count } }
+    var data: Data { parts.reduce(into: Data()) { $0.append($1 as Data) } }
+    var byteCount: Int { parts.reduce(0) { $0 + $1.length } }
 }
 
 final class GPUIMirror {

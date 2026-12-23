@@ -88,6 +88,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     let pipeline: LoomPipeline
     let renderer: Renderer
     let content = CALayer()
+    #if (DEBUG || LOOM_BENCH) && os(macOS)
+    private(set) var direct: GPUIDirectScreen?
+    private var joinsDirect = GPUIDirectScreen.isOn
+    #endif
     weak var renderLayerHost: CALayer?
     var interactionProxies: [String: LoomInteractionView] = [:]
     var interactionHidden: Set<String> = []
@@ -1319,6 +1323,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         layoutEngine.fractionalFrames = runtime.document.meta["pixelSnap"] != nil
         renderer.fractionalFrames = layoutEngine.fractionalFrames
         retired.replacement = runtime
+        #if (DEBUG || LOOM_BENCH) && os(macOS)
+        forgetDirect()
+        #endif
         forgetWarmRanges()
         runtime.delegate = self
         performPresentationUpdate {
@@ -2204,7 +2211,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         renderer.slideCurve = renderer.suppressesLayoutAnimations ? nil : curve
         for r in resumes { renderer.setPinOffset(ObjectIdentifier(r.scroll), resumeTarget(r)) }
         let textsPlaced = moved != nil && !insetsChanged && !contentResized && !layoutEngine.hasDeferredResize
-        if let resizedContainers {
+        if paintsDirectly(removed: removed, animation: animation, curve: reorderAnimation == nil ? result.animationCurve : nil, isExplicit: reorderAnimation == nil && result.animation > 0) {
+            heldPositionMoved = false
+        } else if let resizedContainers {
             renderer.resizeRoot(contentFrame)
             settleMotionMarks(resizedContainers)
             for e in resizedContainers { e.touched = false }
@@ -2284,6 +2293,37 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         onUpdate?(metrics)
         checkLoadMore()
     }
+
+    private func paintsDirectly(removed: [Element], animation: Double, curve: LoomCurve? = nil, isExplicit: Bool = false) -> Bool {
+        #if (DEBUG || LOOM_BENCH) && os(macOS)
+        if direct == nil, joinsDirect, window?.contentView === self {
+            if committed { renderer.detach(runtime.root) }
+            direct = GPUIDirectScreen(self)
+            window.flatMap(LoomGPUIHost.surface)?.startAgain()
+        }
+        guard let direct else { return false }
+        if direct.update(removed: removed, animation: animation, curve: curve, isExplicit: isExplicit) { return true }
+        leaveDirect()
+        #endif
+        return false
+    }
+
+    #if (DEBUG || LOOM_BENCH) && os(macOS)
+    func leaveDirect() {
+        guard let direct else { return }
+        direct.leave()
+        joinsDirect = false
+        self.direct = nil
+        renderer.startAgain()
+        window.flatMap(LoomGPUIHost.surface)?.startAgain()
+    }
+
+    private func forgetDirect() {
+        guard direct != nil || GPUIDirectScreen.isOn else { return }
+        direct = nil
+        joinsDirect = GPUIDirectScreen.isOn
+    }
+    #endif
 
     private func updateContextInk(_ ink: LoomContextInk.DisplayList, force: Bool) {
         let first = !committed
@@ -5308,7 +5348,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             let scroll = firstScroll()
             if let scroll { var p: Element? = scroll; while let x = p { x.touched = true; p = x.parent } }
             let r0 = CACurrentMediaTime()
-            renderer.render(runtime.root, removed: removed, animation: 0, asyncText: true)
+            if !paintsDirectly(removed: removed, animation: 0) { renderer.render(runtime.root, removed: removed, animation: 0, asyncText: true) }
             if !interactionHidden.isEmpty { applyInteractionHidden() }
             if inactivePaused { syncInactivePause() }
             metrics.idleRender += (CACurrentMediaTime() - r0) * 1000
@@ -6599,7 +6639,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             #if DEBUG || LOOM_DIAGNOSTICS
             runtime.diagnostics?.onRender?("scroll viewport")
             #endif
-            renderer.render(runtime.root, removed: removed, animation: 0)
+            if !paintsDirectly(removed: removed, animation: 0) { renderer.render(runtime.root, removed: removed, animation: 0) }
             renderer.scrollPath = []
             if !interactionHidden.isEmpty { applyInteractionHidden() }
             if inactivePaused { syncInactivePause() }

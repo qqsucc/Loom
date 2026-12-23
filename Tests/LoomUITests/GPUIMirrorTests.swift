@@ -1610,11 +1610,11 @@ final class GPUIMirrorTests: XCTestCase {
         encoder.draw(.popClip)
         encoder.end()
         let parts = encoder.take()
-        XCTAssertEqual(parts.map(\.count), [68, 16, 16])
-        XCTAssertEqual(parts[1], pixels)
+        XCTAssertEqual(parts.map(\.length), [68, 16, 16])
+        XCTAssertEqual(parts[1] as Data, pixels)
     }
 
-    private func whole(_ parts: [Data]) -> Data { parts.reduce(into: Data()) { $0.append($1) } }
+    private func whole(_ parts: [NSData]) -> Data { parts.reduce(into: Data()) { $0.append($1 as Data) } }
 
     private func encodedSizes(continuous: Bool) -> [Int] {
         let radii = GPUIRadii(topLeft: 4, continuous: continuous)

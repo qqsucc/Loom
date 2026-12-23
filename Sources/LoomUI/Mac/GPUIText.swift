@@ -323,7 +323,7 @@ final class GPUIText: GPUIDrawing {
         return text
     }
 
-    static func make(_ box: TextBox, color: CGColor, in rect: CGRect, inset: Insets, align: Align, scale: CGFloat) -> (text: GPUIText, rect: CGRect)? {
+    static func make(_ box: TextBox, color: CGColor, in rect: CGRect, inset: Insets, align: Align, scale: CGFloat, overBackgrounds: Bool = false) -> (text: GPUIText, rect: CGRect)? {
         let at = TextLayer.origin(box, bounds: rect, inset: inset, align: align)
         let x = (rect.minX + at.x) * scale, y = (rect.minY + at.y) * scale
         guard x.isFinite, y.isFinite, abs(x) < 1e6, abs(y) < 1e6 else { return nil }
@@ -333,7 +333,7 @@ final class GPUIText: GPUIDrawing {
         if let known = box.gpuiPlaced, known.key == key, let text = known.text {
             placed = (text, known.area)
         } else {
-            guard let made = place(box, color: color, key: key) else { return nil }
+            guard let made = place(box, color: color, key: key, overBackgrounds: overBackgrounds) else { return nil }
             box.gpuiPlaced = Placed(key: key, text: made.text, area: made.area)
             placed = made
         }
@@ -353,9 +353,9 @@ final class GPUIText: GPUIDrawing {
         let area: CGRect
     }
 
-    private static func place(_ box: TextBox, color: CGColor, key: PlacedKey) -> (text: GPUIText, area: CGRect)? {
+    private static func place(_ box: TextBox, color: CGColor, key: PlacedKey, overBackgrounds: Bool) -> (text: GPUIText, area: CGRect)? {
         var spots: [Spot] = []
-        let refusal = box.backgrounds.isEmpty ? refusal(box) : .background
+        let refusal = box.backgrounds.isEmpty || overBackgrounds ? refusal(box) : .background
         if let refusal = refusal ?? place(box, color: color, left: key.x / key.scale, top: key.y / key.scale, width: 0, height: 0, scale: key.scale, into: &spots) {
             refused[refusal, default: 0] += 1
             return nil

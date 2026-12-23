@@ -168,6 +168,9 @@ extension LoomView {
     }
 
     @_spi(LoomTools) public func snapshotImage(scale: CGFloat, drawsNativeControls: Bool = false, space: CGColorSpace = LoomRasterSpace.sRGB) -> CGImage? {
+        #if (DEBUG || LOOM_BENCH) && os(macOS)
+        if let direct { return direct.picture(scale: scale) }
+        #endif
         let size = bounds.size
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0, scale.isFinite, scale > 0 else { return nil }
         let scale = min(scale, 8192 / size.width, 8192 / size.height, (16_777_216 / (size.width * size.height)).squareRoot())

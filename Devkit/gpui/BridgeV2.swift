@@ -93,7 +93,7 @@ private final class MetalThread {
         condition.unlock()
     }
 
-    func submit(_ surface: UInt64, _ parts: [Data]) -> Bool {
+    func submit(_ surface: UInt64, _ parts: [NSData]) -> Bool {
         condition.lock()
         defer { condition.unlock() }
         guard failed.remove(surface) == nil else { return false }
@@ -159,7 +159,7 @@ extension BridgeV2 {
     static func transform(_ operation: String, _ input: [Any]) -> Any? {
         guard input.count >= 2 else { return nil }
         if operation == "submit", input.count == 3, let id = input[1] as? NSNumber,
-           let parts = input[2] as? [Data], !parts.isEmpty {
+           let parts = input[2] as? [NSData], !parts.isEmpty {
             return worker.submit(id.uint64Value, parts)
         }
         if operation == "ready", input.count == 2, let id = input[1] as? NSNumber {

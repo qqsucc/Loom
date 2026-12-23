@@ -167,6 +167,7 @@ final class GPUIMirrorResources {
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     var asynchronousPixels = 2_000_000
+    var sweepFrames: UInt64 = 1
     private(set) var uploads = 0
     private(set) var work = Work()
     private(set) var fallbacks: [String: Int] = [:]
@@ -313,6 +314,12 @@ final class GPUIMirrorResources {
         return shown.flatMap(self.shown)
     }
 
+    func playing(_ image: CGImage, after last: GPUIResource?, in layer: CALayer) -> Shown? {
+        guard let entry = entry(for: image, of: layer, makes: true) else { return nil }
+        if let last = last.flatMap(installed), last !== entry, let first = last.firstFrame, frame - first < Self.quickFrames { entry.animates = true }
+        return shown(entry)
+    }
+
     func picture(_ image: CGImage, in layer: CALayer) -> Shown? { entry(for: image, of: layer, makes: true).flatMap(shown) }
 
     func keep(_ item: GPUIItem) {
@@ -391,10 +398,7 @@ final class GPUIMirrorResources {
     func prepare(_ image: CGImage, replacing old: GPUIResource? = nil) -> GPUIResource? {
         let key = Key.of(image)
         if let conversion = prepared[key] { return conversion.entry.resource }
-        if let entry = old.flatMap(installed), let last = entry.preparedAs {
-            prepared[last] = nil
-            remove(entry)
-        }
+        discard(old)
         guard image.width * image.height <= asynchronousPixels, known(key, image) == nil, let entry = makeEntry(image, as: key) else { return nil }
         entry.preparedAs = key
         let conversion = Conversion(entry: entry, image: image)
@@ -402,6 +406,12 @@ final class GPUIMirrorResources {
         ahead.add(conversion)
         if ahead.isFull { startAhead() }
         return entry.resource
+    }
+
+    func discard(_ prepared: GPUIResource?) {
+        guard let entry = prepared.flatMap(installed), let key = entry.preparedAs else { return }
+        self.prepared[key] = nil
+        remove(entry)
     }
 
     private func startAhead() {
@@ -508,26 +518,26 @@ final class GPUIMirrorResources {
                   bitmapInfo: LoomBitmap.bgra)
     }
 
-    private static func stored(_ image: CGImage) -> Data? {
-        guard image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.bitmapInfo.rawValue == LoomBitmap.bgra,
+    private static func stored(_ image: CGImage, as resource: GPUIResource) -> GPUIImageUpload? {
+        let layout = image.bitmapInfo.rawValue
+        guard image.bitsPerComponent == 8, image.bitsPerPixel == 32, layout == LoomBitmap.bgra || layout == LoomBitmap.bgrx,
               image.decode == nil, !image.isMask, image.colorSpace == sRGB,
               max(image.width, image.height) <= maximumSide, image.width * image.height <= maximumPixels,
-              let data = image.dataProvider?.data as Data?, data.count == image.bytesPerRow * image.height else { return nil }
-        return data
+              let data = image.dataProvider?.data, CFDataGetLength(data) == image.bytesPerRow * image.height else { return nil }
+        return GPUIImageUpload(resource: resource, width: image.width, height: image.height, bytesPerRow: image.bytesPerRow, pixels: data as NSData, opaque: layout == LoomBitmap.bgrx)
     }
 
     private static func convert(_ image: CGImage, resource: GPUIResource) -> GPUIImageUpload? {
-        if let data = stored(image) {
-            return GPUIImageUpload(resource: resource, width: image.width, height: image.height, bytesPerRow: image.bytesPerRow, bgra: data)
-        }
+        if let upload = stored(image, as: resource) { return upload }
         let raster = GPUIRasterSize(width: image.width, height: image.height)
         let width = raster.width, height = raster.height
         guard let context = context(width, height) else { return nil }
         context.interpolationQuality = raster.fit < 1 ? .high : .none
         context.setBlendMode(.copy)
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let data = context.makeImage()?.dataProvider?.data as Data?, data.count >= width * height * 4 else { return nil }
-        return GPUIImageUpload(resource: resource, width: width, height: height, bytesPerRow: width * 4, bgra: data.prefix(width * height * 4))
+        guard let data = context.makeImage()?.dataProvider?.data as NSData?, data.length >= width * height * 4 else { return nil }
+        let pixels = data.length == width * height * 4 ? data : data.subdata(with: NSRange(location: 0, length: width * height * 4)) as NSData
+        return GPUIImageUpload(resource: resource, width: width, height: height, bytesPerRow: width * 4, pixels: pixels)
     }
 
     private func convertLater(_ entry: Entry, _ image: CGImage, as key: Key) {
@@ -562,7 +572,7 @@ final class GPUIMirrorResources {
             var converted = 0
             for job in conversions {
                 guard let upload = job.finish() else { continue }
-                converted += upload.bgra.count
+                converted += upload.pixels.length
                 ready.append((job.entry, upload))
             }
             work.conversions.count += conversions.count - 1
@@ -584,9 +594,10 @@ final class GPUIMirrorResources {
     }
 
     func release(in sink: GPUIDisplaySink) {
-        var waiting = releaseTexts(in: sink)
         for resource in outdated { sink.release(image: resource) }
         outdated.removeAll(keepingCapacity: true)
+        guard frame % sweepFrames == 0 else { return }
+        var waiting = releaseTexts(in: sink)
         var spare: [(key: Key, entry: Entry)] = []
         var spareBytes = 0
         func drop(_ key: Key, _ entry: Entry) {

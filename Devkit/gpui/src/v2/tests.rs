@@ -413,6 +413,57 @@ fn upload_picture(list: &mut List, w: u32, h: u32, bgra: &[u8]) {
 }
 
 #[test]
+fn an_opaque_picture_ignores_its_spare_channel() {
+    let pixels = |spare: u8| picture(16, 16, 0, |x, y| [x as u8 * 16, y as u8 * 16, 90, spare]);
+    let draw = |op: u32, bgra: &[u8]| {
+        let mut list = List::new();
+        let mut words = vec![1, 0, 1, 0, 16, 16, 64];
+        words.extend(bgra.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p)));
+        list.push(op, &words);
+        list.image(1, 8., 8.);
+        surface(32, 32).read(&list.finish()).unwrap()
+    };
+    let expected = draw(13, &pixels(255));
+    assert_eq!(draw(23, &pixels(0)), expected);
+    assert_eq!(draw(23, &pixels(77)), expected);
+}
+
+#[test]
+fn a_run_of_glyphs_draws_like_separate_glyphs() {
+    let mask = |edge: u8| u32::from_ne_bytes([edge, 255, 255, edge]);
+    let spots = [(1u32, -3.0f32, 2.0f32, 0xff0000ffu32), (2, 6., 5., 0x00ff0080), (1, 9., 9., 0x0000ffff), (2, 27., 3., 0xffffffff)];
+    let draw = |together: bool| {
+        let mut list = List::new();
+        for (id, edge) in [(1, 90), (2, 200)] {
+            let mut words = vec![id, 0, 1, 0, 4, 12];
+            words.extend([mask(edge); 12]);
+            list.push(17, &words);
+        }
+        let runs: Vec<&[(u32, f32, f32, u32)]> = if together { vec![&spots] } else { spots.chunks(1).collect() };
+        for (id, run) in runs.iter().enumerate() {
+            let mut words = vec![id as u32 + 1, 0, 1, 0, run.len() as u32];
+            for (glyph, x, y, color) in run.iter() {
+                words.extend([*glyph, 0, x.to_bits(), y.to_bits(), *color]);
+            }
+            list.push(19, &words);
+        }
+        list.quad([0., 0., 32., 32.], 0x336699ff);
+        list.push(7, &[2., 1., 28., 20., 0., 0., 0., 0.].map(f32::to_bits));
+        for id in 0..runs.len() as u32 {
+            let mut words = vec![id + 1, 0, 1, 0];
+            words.extend([0., 0., 32., 32., 32., 32., 0.75].map(f32::to_bits));
+            list.push(21, &words);
+        }
+        list.push(8, &[]);
+        list.quad([8., 8., 6., 6.], 0xffffffff);
+        surface(32, 32).read(&list.finish()).unwrap()
+    };
+    let (together, apart) = (draw(true), draw(false));
+    assert_eq!(together, apart);
+    assert!(together.as_chunks::<4>().0.iter().collect::<std::collections::HashSet<_>>().len() > 6);
+}
+
+#[test]
 fn only_the_visible_part_of_a_picture_is_kept() {
     let kept = |w: usize, h: usize, dots: &[(usize, usize)]| {
         let bytes = picture(w, h, 0, |x, y| if dots.contains(&(x, y)) { [9; 4] } else { [0; 4] });

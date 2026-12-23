@@ -9,7 +9,7 @@ use objc2_metal::MTLTexture;
 
 pub(in crate::v2) type GpuTexture = Retained<ProtocolObject<dyn MTLTexture>>;
 
-const SOURCE: &str = r#"
+const COMMON: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
 
@@ -59,16 +59,9 @@ vertex LoomOut loom_layer_vertex(uint id [[vertex_id]], constant float *v [[buff
     return o;
 }
 
-static float loom_rim(float2 p, float4 r, float4 radii, bool continuous, float width) {
-    float2 h = r.zw * 0.5;
-    float2 q = p - (r.xy + h);
-    float rad = q.x < 0. ? (q.y < 0. ? radii.x : radii.w) : (q.y < 0. ? radii.y : radii.z);
-    float2 d = abs(q) - h + rad;
-    float dist = continuous && rad > 0. ? loom_continuous_corner(d - rad, h, rad) : length(max(d, 0.)) + min(max(d.x, d.y), 0.) - rad;
-    float up = d.x > 0. && d.y > 0. && rad > 0. ? d.y / length(d) : float(d.y >= d.x);
-    return saturate(0.5 + dist + width) * up;
-}
+"#;
 
+const LAYER: &str = r#"
 // u: opacity, mask, rounded (2 when continuous), clip x y w h, radii tl tr br bl, mask uv offset.
 fragment float4 loom_layer_fragment(LoomOut in [[stage_in]], constant float *u [[buffer(4)]],
         texture2d<float> a [[texture(0)]], texture2d<float> b [[texture(1)]], sampler s [[sampler(0)]]) {
@@ -82,6 +75,15 @@ fragment float4 loom_layer_fragment(LoomOut in [[stage_in]], constant float *u [
     return c;
 }
 
+fragment float4 loom_shadow_fragment(LoomOut in [[stage_in]], constant float *u [[buffer(4)]],
+        texture2d<float> a [[texture(0)]], sampler s [[sampler(0)]]) {
+    float2 uv = in.uv - clamp(in.uv - float2(u[17], u[18]), 0., float2(u[19], u[20]));
+    float alpha = a.sample(s, uv).a * u[0] * u[16];
+    return float4(float3(u[13], u[14], u[15]) * alpha, alpha);
+}
+"#;
+
+const GRADIENT: &str = r#"
 vertex LoomOut loom_gradient_vertex(uint id [[vertex_id]], constant float *u [[buffer(4)]]) {
     float2 corner = float2((id == 1 || id == 4 || id == 5) ? 1. : 0., (id == 2 || id == 3 || id == 5) ? 1. : 0.);
     LoomOut o;
@@ -122,6 +124,19 @@ fragment float4 loom_gradient_fragment(LoomOut in [[stage_in]], constant float *
     float4 c = mix(float4(a[1], a[2], a[3], a[4]), float4(b[1], b[2], b[3], b[4]), f);
     float cover = loom_rrect(in.local, float4(0., 0., u[2], u[3]), float4(u[8], u[9], u[10], u[11]), u[13] > 0.5);
     return float4(c.rgb * c.a, c.a) * (u[1] * cover);
+}
+
+"#;
+
+const EFFECTS: &str = r#"
+static float loom_rim(float2 p, float4 r, float4 radii, bool continuous, float width) {
+    float2 h = r.zw * 0.5;
+    float2 q = p - (r.xy + h);
+    float rad = q.x < 0. ? (q.y < 0. ? radii.x : radii.w) : (q.y < 0. ? radii.y : radii.z);
+    float2 d = abs(q) - h + rad;
+    float dist = continuous && rad > 0. ? loom_continuous_corner(d - rad, h, rad) : length(max(d, 0.)) + min(max(d.x, d.y), 0.) - rad;
+    float up = d.x > 0. && d.y > 0. && rad > 0. ? d.y / length(d) : float(d.y >= d.x);
+    return saturate(0.5 + dist + width) * up;
 }
 
 static float3 loom_decode(float3 c) {
@@ -187,19 +202,18 @@ fragment float4 loom_blend_fragment(LoomOut in [[stage_in]], constant float *u [
     return float4(loom_encode(mix(base, mixed, c.a)), 1.);
 }
 
-fragment float4 loom_shadow_fragment(LoomOut in [[stage_in]], constant float *u [[buffer(4)]],
-        texture2d<float> a [[texture(0)]], sampler s [[sampler(0)]]) {
-    float2 uv = in.uv - clamp(in.uv - float2(u[17], u[18]), 0., float2(u[19], u[20]));
-    float alpha = a.sample(s, uv).a * u[0] * u[16];
-    return float4(float3(u[13], u[14], u[15]) * alpha, alpha);
-}
 "#;
 
 /// GPUI hashes a custom pass's source on every draw to find its pipeline, so
-/// passes use a copy without comments and indentation.
-static SHADERS: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| {
+type Shaders = std::sync::LazyLock<&'static str>;
+
+static LAYER_SHADERS: Shaders = Shaders::new(|| stripped(LAYER));
+static GRADIENT_SHADERS: Shaders = Shaders::new(|| stripped(GRADIENT));
+static EFFECTS_SHADERS: Shaders = Shaders::new(|| stripped(EFFECTS));
+
+fn stripped(source: &str) -> &'static str {
     let mut out = String::new();
-    for line in SOURCE.lines() {
+    for line in COMMON.lines().chain(source.lines()) {
         let line = line.trim();
         if line.is_empty() || line.starts_with("//") {
             continue;
@@ -208,7 +222,7 @@ static SHADERS: std::sync::LazyLock<&'static str> = std::sync::LazyLock::new(|| 
         out.push('\n');
     }
     out.leak()
-});
+}
 
 /// The largest stop count that fits the custom pass uniform limit.
 pub(super) const MAX_GPU_STOPS: usize = (1023 - 14) / 5;
@@ -280,22 +294,22 @@ pub(super) fn layer(
             r.bottom_left.0,
         ]);
     }
-    let fragment = match layer.style {
-        Style::Normal => "loom_layer_fragment",
+    let (source, fragment) = match layer.style {
+        Style::Normal => (*LAYER_SHADERS, "loom_layer_fragment"),
         Style::Blend(mode) => {
             uniforms[13] = mode as f32;
-            "loom_blend_fragment"
+            (*EFFECTS_SHADERS, "loom_blend_fragment")
         }
         Style::Shadow(color, repeated) => {
             uniforms[13..17].copy_from_slice(&components(color));
             uniforms[17..21].copy_from_slice(&repeated);
-            "loom_shadow_fragment"
+            (*LAYER_SHADERS, "loom_shadow_fragment")
         }
     };
     let pass = CustomPass {
         bounds: layer.bounds,
         content_mask: state.mask(),
-        source: *SHADERS,
+        source,
         vertex: "loom_layer_vertex",
         fragment,
         uniforms: &uniforms,
@@ -367,7 +381,7 @@ pub(super) fn backdrop(
         CustomPass {
             bounds,
             content_mask: state.mask(),
-            source: *SHADERS,
+            source: *EFFECTS_SHADERS,
             vertex: "loom_backdrop_vertex",
             fragment: "loom_backdrop_fragment",
             uniforms: &uniforms,
@@ -435,7 +449,7 @@ pub(super) fn gradient(
         CustomPass {
             bounds,
             content_mask: state.mask(),
-            source: *SHADERS,
+            source: *GRADIENT_SHADERS,
             vertex: "loom_gradient_vertex",
             fragment: "loom_gradient_fragment",
             uniforms,

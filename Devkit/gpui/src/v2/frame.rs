@@ -1,7 +1,7 @@
 use super::*;
 use list::{List, Run};
 use gpui::{
-    AtlasKey, AtlasTile, CornerCurve, FontId, GlyphId, Hsla, ImageId, Pixels, PlatformAtlas,
+    AtlasKey, AtlasTextureKind, AtlasTile, CornerCurve, FontId, GlyphId, Hsla, ImageId, Pixels, PlatformAtlas,
     RenderGlyphParams, RenderImageParams, rgba,
 };
 use std::{
@@ -99,7 +99,7 @@ thread_local! {
     static TIGHT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-const TIGHT_KEPT: usize = 1 << 20;
+const TIGHT_KEPT: usize = 2 << 20;
 
 /// Copies the wanted part of every row next to each other, into one buffer
 /// that all uploads share, unless the rows already are.
@@ -171,6 +171,37 @@ impl Texture {
         })
     }
 
+    fn opaque(
+        renderer: &MetalRenderer,
+        w: u32,
+        h: u32,
+        stride: usize,
+        bgrx: &[u8],
+    ) -> Result<Rc<Self>> {
+        let size = dimensions(w, h)?;
+        let row = w as usize * 4;
+        ensure!(
+            stride >= row && stride * h as usize == bgrx.len(),
+            "invalid image stride"
+        );
+        TIGHT.with_borrow_mut(|tight| {
+            tight.clear();
+            tight.reserve(row * h as usize);
+            for line in bgrx.chunks_exact(stride) {
+                let start = tight.len();
+                tight.extend_from_slice(&line[..row]);
+                for pixel in tight[start..].as_chunks_mut::<4>().0 {
+                    pixel[3] = 255;
+                }
+            }
+            let result = Self::upload(renderer, size, tight, None);
+            if tight.capacity() > TIGHT_KEPT {
+                *tight = Vec::new();
+            }
+            result
+        })
+    }
+
     fn part(
         renderer: &MetalRenderer,
         w: u32,
@@ -229,6 +260,12 @@ pub(super) struct Glyph {
     pub x: f32,
     pub y: f32,
     pub color: Hsla,
+}
+
+impl Glyph {
+    pub fn is_colored(&self) -> bool {
+        self.mask.tile.texture_id.kind == AtlasTextureKind::Polychrome
+    }
 }
 
 type Table<T> = paint::Map<u64, (u64, Rc<T>)>;
@@ -425,7 +462,7 @@ pub(super) fn read(
             break;
         }
         let fields = match op {
-            13 => 36,
+            13 | 23 => 36,
             17 | 22 => 32,
             _ => len,
         };
@@ -495,17 +532,16 @@ pub(super) fn read(
             }
             (7, 32) | (9, 4) | (11, 24) => check_floats(p)?,
             (8 | 10 | 12 | 66..=68 | 71 | 73..=75, 0) => {}
-            (13, 28) => {
+            (13 | 23, 28) => {
                 changes.uploads += 1;
                 changes.uploaded_bytes += pixels.len();
                 changes.images.replace(&resources.images, p, || {
-                    Texture::trimmed(
-                        renderer,
-                        word(p, 16),
-                        word(p, 20),
-                        word(p, 24) as usize,
-                        pixels,
-                    )
+                    let (w, h, stride) = (word(p, 16), word(p, 20), word(p, 24) as usize);
+                    if op == 23 {
+                        Texture::opaque(renderer, w, h, stride, pixels)
+                    } else {
+                        Texture::trimmed(renderer, w, h, stride, pixels)
+                    }
                 })?;
                 continue;
             }

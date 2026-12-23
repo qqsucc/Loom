@@ -277,7 +277,7 @@ extension LoomView {
         inlinePlaybackRuns &+= 1
         if renderer.tracksHostedGlass { refreshHostedGlass() }
         renderer.updateHostedVisibility()
-        guard renderer.hasPlayableMedia else { return }
+        guard renderer.hasPlayableMedia || hasDirectMedia else { return }
         guard let window, !isHiddenOrHasHiddenAncestor, let layer else {
             stopInlinePlayback()
             return
@@ -303,6 +303,7 @@ extension LoomView {
         renderer.heldHostedStarts = false
         if !renderer.nativePlayback.isEmpty { updateNativePlayback(visible: playbackWindow ? visible : nil) }
         renderer.updateInlinePlayback(visible: playbackWindow ? attachedViewport : nil, attachedViewport: attachedViewport)
+        updateDirectPlayback(visible: playbackWindow && !background ? attachedViewport : nil)
         if renderer.heldHostedStarts, !hostedStartRetryScheduled {
             hostedStartRetryScheduled = true
             DispatchQueue.main.asyncAfter(deadline: .now() + LoomView.hostedStartDwell + 0.02) { [weak self] in
@@ -317,6 +318,25 @@ extension LoomView {
         renderer.backgroundPlayback = false
         if !renderer.nativePlayback.isEmpty { updateNativePlayback(visible: nil) }
         renderer.updateInlinePlayback(visible: nil)
+        updateDirectPlayback(visible: nil)
+    }
+
+    private var hasDirectMedia: Bool {
+        #if (DEBUG || LOOM_BENCH) && os(macOS)
+        return direct?.hasMedia == true
+        #else
+        return false
+        #endif
+    }
+
+    func resumeDirectPlayback() {
+        if hasDirectMedia { refreshInlinePlayback() }
+    }
+
+    private func updateDirectPlayback(visible: CGRect?) {
+        #if (DEBUG || LOOM_BENCH) && os(macOS)
+        direct?.updatePlayback(visible: visible)
+        #endif
     }
 
     func updateNativePlayback(visible: CGRect?) {
@@ -343,12 +363,7 @@ extension LoomView {
             if !playable { slot.visibleSince = 0 }
             guard playable != slot.playing else { continue }
             if playable && budget < Int.max {
-                if slot.visibleSince == 0 { slot.visibleSince = now }
-                guard now - slot.visibleSince >= dwell, budget > 0, !leaves else {
-                    renderer.heldHostedStarts = true
-                    continue
-                }
-                budget -= 1
+                guard renderer.startsHosted(after: &slot.visibleSince, now: now, dwell: dwell, leaves: leaves, budget: &budget) else { continue }
             }
             slot.playing = playable
             control.setPlayable(playable)

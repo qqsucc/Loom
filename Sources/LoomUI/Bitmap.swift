@@ -3,6 +3,7 @@ import Foundation
 
 public final class LoomBitmap {
     public static let bgra = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    static let bgrx = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
     static let ownedLimit = 32 << 10
 
     public static func rowBytes(_ width: Int, bytesPerPixel: Int = 4) -> Int {
@@ -273,7 +274,8 @@ final class GPUIDisplayImages {
               image.bitmapInfo.rawValue == opaque || image.bitmapInfo.rawValue == LoomBitmap.bgra,
               image.decode == nil, image.utType == nil, !image.isMask, image.colorSpace == LoomRasterSpace.sRGB else { return image }
         if #available(macOS 15, *), image.contentHeadroom > 1 { return image }
-        guard let sample = Self.sample(image) else { return image }
+        guard let pixels = image.dataProvider?.data, CFDataGetLength(pixels) == image.bytesPerRow * height else { return image }
+        let sample = Self.sample(image, pixels as NSData)
         let key = Key(width: width, height: height)
         lock.lock()
         let candidates = images[key] ?? []
@@ -283,7 +285,6 @@ final class GPUIDisplayImages {
             if other === image { return image }
             guard image.bitmapInfo == other.bitmapInfo, image.bytesPerRow == other.bytesPerRow,
                   image.shouldInterpolate == other.shouldInterpolate, image.renderingIntent == other.renderingIntent,
-                  let pixels = image.dataProvider?.data, CFDataGetLength(pixels) == image.bytesPerRow * height,
                   let previous = other.dataProvider?.data, CFEqual(pixels, previous) else { continue }
             return other
         }
@@ -295,12 +296,10 @@ final class GPUIDisplayImages {
         return image
     }
 
-    private static func sample(_ image: CGImage) -> Data? {
-        var bytes = Data()
+    private static func sample(_ image: CGImage, _ pixels: NSData) -> Data {
+        var bytes = Data(capacity: 20)
         for point in [(image.width / 2, image.height / 2), (0, 0), (image.width - 1, 0), (0, image.height - 1), (image.width - 1, image.height - 1)] {
-            guard let piece = image.cropping(to: CGRect(x: point.0, y: point.1, width: 1, height: 1)),
-                  let data = piece.dataProvider?.data as Data?, data.count >= 4 else { return nil }
-            bytes.append(data.prefix(4))
+            bytes.append(pixels.subdata(with: NSRange(location: point.1 * image.bytesPerRow + point.0 * 4, length: 4)))
         }
         return bytes
     }

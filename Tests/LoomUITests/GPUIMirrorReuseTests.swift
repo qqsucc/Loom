@@ -109,7 +109,7 @@ final class GPUIMirrorReuseTests: XCTestCase {
         encoder.begin(sequence: 1, time: 1)
         for item in mirror.items { encoder.draw(item) }
         encoder.end()
-        let full = Array(records(encoder.take().reduce(into: Data()) { $0.append($1) }).dropFirst().dropLast())
+        let full = Array(records(encoder.take().reduce(into: Data()) { $0.append($1 as Data) }).dropFirst().dropLast())
         guard !frame.isUnchanged else { return XCTAssertEqual(shown?.records, full, step, line: line) }
         let resources: Set<UInt8> = [13, 14, 15, 16, 17, 18, 19, 20, 22]
         let sent = records(frame.data), known = shown?.records ?? []

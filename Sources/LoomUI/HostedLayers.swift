@@ -254,12 +254,7 @@ extension Renderer {
         let dwell = visible == nil ? 0 : hostedStartDwell
         let now = dwell > 0 ? hostedStartClock() : 0
         var budget = dwell > 0 ? hostedStartBudget : Int.max
-        var scansIdle = visible != nil
-        if dwell > 0 {
-            hostedStartScans &+= 1
-            scansIdle = budget > 0 && hostedStartScans % Renderer.idleHostScanInterval == 0
-            if !scansIdle, activeHosts.count < playingHosts.count { heldHostedStarts = true }
-        }
+        let scansIdle = visible != nil && scansIdleHosts(dwell: dwell, waiting: activeHosts.count < playingHosts.count)
         let previousVisible = lastHostedPlaybackVisible
         let geometryStable = lastHostedPlaybackGeneration == LoomLayer.geometryGeneration && lastHostedPlaybackBackground == backgroundPlayback
         for l in scansIdle ? playingHosts : activeHosts.allObjects {
@@ -313,12 +308,7 @@ extension Renderer {
             if !playable { l.hostedVisibleSince = 0 }
             guard playable != l.hostedPlaying else { continue }
             if playable && dwell > 0 {
-                if l.hostedVisibleSince == 0 { l.hostedVisibleSince = now }
-                guard now - l.hostedVisibleSince >= dwell, budget > 0, !leaves else {
-                    heldHostedStarts = true
-                    continue
-                }
-                budget -= 1
+                guard startsHosted(after: &l.hostedVisibleSince, now: now, dwell: dwell, leaves: leaves, budget: &budget) else { continue }
             }
             l.hostedPlaying = playable
             if playable { activeHosts.add(l) } else { activeHosts.remove(l) }
@@ -329,7 +319,25 @@ extension Renderer {
         lastHostedPlaybackBackground = backgroundPlayback
     }
 
-    private func hostedPlaybackArea(_ visible: CGRect, playing: Bool) -> CGRect {
+    func scansIdleHosts(dwell: CFTimeInterval, waiting: Bool) -> Bool {
+        guard dwell > 0 else { return true }
+        hostedStartScans &+= 1
+        if hostedStartBudget > 0, hostedStartScans % Renderer.idleHostScanInterval == 0 { return true }
+        if waiting { heldHostedStarts = true }
+        return false
+    }
+
+    func startsHosted(after visibleSince: inout CFTimeInterval, now: CFTimeInterval, dwell: CFTimeInterval, leaves: Bool, budget: inout Int) -> Bool {
+        if visibleSince == 0 { visibleSince = now }
+        guard now - visibleSince >= dwell, budget > 0, !leaves else {
+            heldHostedStarts = true
+            return false
+        }
+        budget -= 1
+        return true
+    }
+
+    func hostedPlaybackArea(_ visible: CGRect, playing: Bool) -> CGRect {
         playing ? visible.insetBy(dx: -visible.width * 0.5, dy: -max(200, visible.height * 0.5)) : visible
     }
 

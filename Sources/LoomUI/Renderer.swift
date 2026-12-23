@@ -247,6 +247,14 @@ final class Renderer {
         return shifts[id]
     }
 
+    func rowShift(around list: Element) -> CGFloat? {
+        var scroll = list.parent
+        while let e = scroll, !e.kind.isScroll { scroll = e.parent }
+        return scroll.flatMap { rowShift(ObjectIdentifier($0)) }
+    }
+
+    func startAgain() { initial = true }
+
     func addRowShift(_ id: ObjectIdentifier, _ d: CGFloat) {
         var shifts: [ObjectIdentifier: CGFloat] = [:]
         swap(&shifts, &rowShifts)
@@ -592,22 +600,8 @@ final class Renderer {
         layer.sublayers = nil
     }
 
-    static func needsLayer(_ e: Element) -> Bool {
-        switch e.kind {
-        case .text, .image, .toggle, .slider, .stepSlider, .media, .progress, .spinner, .scroll, .hscroll, .rect, .circle, .divider, .textField, .scene3D, .particles, .segments, .svg, .radialProgress, .infiniteProgress, .voiceBlob, .pieChart, .searchField, .tokenField, .fireTimer, .timePicker, .waveform, .colorPicker, .codeField, .keyEntry, .chart, .chartPreview, .chartLegend:
-            return true
-        case .vstack, .hstack, .zstack, .list, .hlist, .grid, .wrap, .button, .fits:
-            if e.mayPaint || e.kind == .button { return true }
-            return e.style.needsLayer
-        case .storyRing, .glassWave:
-            return true
-        case .spacer, .conditional, .forEach, .group, .bind:
-            return false
-        }
-    }
-
     private func wantsLayer(_ e: Element, host: CALayer) -> Bool {
-        guard e.kind == .media else { return Renderer.needsLayer(e) }
+        guard e.kind == .media else { return e.ownsLayer }
         if activePresentation != nil, composer == nil, nativeKinds.contains(.media), !walkingLifted, !walkingPin, !pinning,
            e.children.isEmpty, !offersHostedLayer(e) {
             return paintsMediaLayer(e)
@@ -3142,7 +3136,7 @@ final class Renderer {
             if budget < 0 { return .some(nil) }
             if x.style.hidden { return nil }
             if let l = x.renderObject as? CALayer { return l.superlayer === host ? .some(l) : nil }
-            if !x.kind.isTransparent && (!x.rendered || Renderer.needsLayer(x)) { return nil }
+            if !x.kind.isTransparent && (!x.rendered || x.ownsLayer) { return nil }
             for c in x.children.reversed() {
                 if let found = last(in: c) { return found }
             }
@@ -3153,7 +3147,7 @@ final class Renderer {
             if budget < 0 { return .some(nil) }
             if x.style.hidden { return nil }
             if let l = x.renderObject as? CALayer { return l.superlayer === host ? .some(l) : nil }
-            if !x.kind.isTransparent && (!x.rendered || Renderer.needsLayer(x)) { return nil }
+            if !x.kind.isTransparent && (!x.rendered || x.ownsLayer) { return nil }
             for c in x.children {
                 if let found = first(in: c) { return found }
             }
@@ -4218,5 +4212,27 @@ extension Renderer: LoomPausedLayerStore {
 
     func notePaused(_ layer: LoomPausableLayer) {
         if let layer = layer as? CALayer { pausedLayers.add(layer) }
+    }
+}
+
+extension FlatLayer {
+    func orderOverlays(above lifted: [CALayer?]) {
+        guard !overlays.isEmpty else { return }
+        var chain: [CALayer] = []
+        for (i, l) in lifted.enumerated() {
+            if let l, l.superlayer === self { chain.append(l) }
+            if i < overlays.count, let o = overlays[i] { chain.append(o) }
+        }
+        guard chain.count > 1, let subs = sublayers else { return }
+        var last = subs.firstIndex(of: chain[0]) ?? 0
+        for i in 1..<chain.count {
+            let at = subs.firstIndex(of: chain[i]) ?? -1
+            if at > last && at >= 0 {
+                last = at
+                continue
+            }
+            insertSublayer(chain[i], above: chain[i - 1])
+            return orderOverlays(above: lifted)
+        }
     }
 }

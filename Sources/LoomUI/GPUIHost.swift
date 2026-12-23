@@ -67,7 +67,7 @@ final class LoomGPUIWindowSurface {
     private(set) weak var window: NSWindow?
     private var surfaceLayer = LoomGPUIWindowSurface.makeSurfaceLayer()
     private let mask = LoomGPUINativeMask()
-    private var mirror = GPUIMirror()
+    private var knownMirror: GPUIMirror?
     private weak var root: CALayer?
     private var clock: LoomFrameClock?
     private var stopClock: (() -> Void)?
@@ -109,11 +109,28 @@ final class LoomGPUIWindowSurface {
         root = nil
         surfaceLayer.drawableSize = CGSize(width: 1, height: 1)
         surfaceLayer = Self.makeSurfaceLayer()
-        mirror = GPUIMirror()
+        knownMirror = nil
+        direct?.reset()
+    }
+
+    func startAgain() {
+        if let handle { _ = LoomGPUIRenderer.call(["destroy", handle]) }
+        handle = nil
+        isShown = false
+        knownMirror = nil
+        direct?.reset()
+    }
+
+    private var mirror: GPUIMirror {
+        if let knownMirror { return knownMirror }
+        let made = GPUIMirror()
+        knownMirror = made
+        return made
     }
 
     private(set) var submitSeconds = 0.0
-    var statistics: GPUIMirror.Statistics { mirror.statistics }
+    var statistics: GPUIMirror.Statistics { direct?.statistics ?? mirror.statistics }
+    private var direct: GPUIDirectScreen? { (window?.contentView as? LoomView)?.direct }
 
     func takeEncodingTimes() -> [Double]? { handle.flatMap { LoomGPUIRenderer.call(["encodingTimes", $0]) as? [Double] } }
 
@@ -144,8 +161,16 @@ final class LoomGPUIWindowSurface {
             return
         }
         let time = driven ?? (stopClock == nil ? CACurrentMediaTime() : clock?.frameTarget ?? CACurrentMediaTime())
-        if !isShown { mirror.encodeAgain() }
-        let frame = mirror.frame(root: root, size: root.bounds.size, scale: scale, time: time)
+        let direct = direct
+        if !isShown { if let direct { direct.encodeAgain() } else { mirror.encodeAgain() } }
+        let painted = direct?.frame(size: root.bounds.size, scale: scale, time: time)
+        if direct != nil, painted == nil {
+            (content as? LoomView)?.leaveDirect()
+            (content as? LoomView)?.update(force: true)
+            if driven == nil { keepRunning() }
+            return
+        }
+        let frame = painted ?? mirror.frame(root: root, size: root.bounds.size, scale: scale, time: time)
         let changed = !isShown || !frame.isUnchanged
         if changed, let handle {
             let started = CACurrentMediaTime()
@@ -153,17 +178,14 @@ final class LoomGPUIWindowSurface {
             submitSeconds = CACurrentMediaTime() - started
             guard accepted else {
                 NSLog("Loom GPUI: the renderer refused a frame of %d bytes", frame.byteCount)
-                _ = LoomGPUIRenderer.call(["destroy", handle])
-                self.handle = nil
-                isShown = false
-                mirror.reset()
+                startAgain()
                 if driven == nil { keepRunning() }
                 return
             }
             submissions += 1
             isShown = true
         }
-        if GPUIFrameLog.enabled { log.add(mirror.statistics, mirror.resources, submit: submitSeconds, bytes: frame.byteCount, surface: handle) }
+        if GPUIFrameLog.enabled { log.add(statistics, direct?.resources ?? mirror.resources, submit: submitSeconds, bytes: frame.byteCount, surface: handle) }
         mask.apply(frame.natives, to: root)
         guard driven == nil else { return }
         quiet = changed || frame.animates ? 0 : quiet + 1

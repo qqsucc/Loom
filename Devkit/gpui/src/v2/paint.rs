@@ -1,7 +1,7 @@
 use super::*;
 use frame::*;
 use gpui::{
-    AtlasTextureKind, AtlasTile, Background, Bounds, ContentMask, CornerCurve, Corners, Edges,
+    AtlasTile, Background, Bounds, ContentMask, CornerCurve, Corners, Edges,
     MonochromeSprite, PolychromeSprite, Quad, ScaledPixels as Px, Shadow, SpriteAnimationId,
     linear_color_stop, linear_gradient, point, rgba,
 };
@@ -39,6 +39,23 @@ impl Shape {
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Bounds::new(point(Px(x), Px(y)), size(Px(w), Px(h)))
+}
+
+fn order_together(scene: &mut Scene, first: usize, [x0, y0, x1, y1]: [f32; 4]) {
+    let Some(sprite) = scene.monochrome_sprites.get(first) else {
+        return;
+    };
+    let bounds = rect(x0, y0, x1 - x0, y1 - y0);
+    let probe = MonochromeSprite {
+        bounds,
+        content_mask: ContentMask { bounds },
+        ..*sprite
+    };
+    scene.insert_primitive(probe);
+    let order = scene.monochrome_sprites.pop().unwrap().order;
+    for sprite in &mut scene.monochrome_sprites[first..] {
+        sprite.order = order;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -161,39 +178,66 @@ impl State {
         let (sx, sy) = (m.sx * w / wide, m.sy * h / tall);
         let content_mask = self.mask();
         let glyphs = item.text.unwrap();
-        scene.push_layer();
-        for glyph in glyphs.iter() {
-            let tile = glyph.mask.tile;
-            let bounds = rect(
+        let place = |glyph: &Glyph| {
+            let size = glyph.mask.tile.bounds.size;
+            rect(
                 left + glyph.x * sx,
                 top + glyph.y * sy,
-                tile.bounds.size.width.0 as f32 * sx,
-                tile.bounds.size.height.0 as f32 * sy,
-            );
+                size.width.0 as f32 * sx,
+                size.height.0 as f32 * sy,
+            )
+        };
+        let monochrome = |glyph: &Glyph, bounds: Rect| MonochromeSprite {
+            order: 0,
+            animation: SpriteAnimationId::NONE,
+            tile: glyph.mask.tile,
+            bounds,
+            content_mask,
+            color: glyph.color.opacity(alpha),
+            transformation: Default::default(),
+        };
+        retained.push(glyphs.clone());
+        if glyphs.iter().all(|glyph| !glyph.is_colored()) {
+            let (x0, y0) = (self.clip.left().0, self.clip.top().0);
+            let (x1, y1) = (self.clip.right().0, self.clip.bottom().0);
+            let mut cover = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            let first = scene.monochrome_sprites.len();
+            for glyph in glyphs.iter() {
+                let bounds = place(glyph);
+                let (left, top) = (bounds.left().0.max(x0), bounds.top().0.max(y0));
+                let (right, bottom) = (bounds.right().0.min(x1), bounds.bottom().0.min(y1));
+                if left >= right || top >= bottom {
+                    continue;
+                }
+                cover = [
+                    cover[0].min(left),
+                    cover[1].min(top),
+                    cover[2].max(right),
+                    cover[3].max(bottom),
+                ];
+                scene.monochrome_sprites.push(monochrome(glyph, bounds));
+            }
+            order_together(scene, first, cover);
+            return;
+        }
+        scene.push_layer();
+        for glyph in glyphs.iter() {
+            let bounds = place(glyph);
             if !bounds.intersects(&self.clip) {
                 continue;
             }
-            if tile.texture_id.kind == AtlasTextureKind::Polychrome {
+            if glyph.is_colored() {
                 let shape = Shape {
                     bounds,
                     radii: Default::default(),
                     curve: Default::default(),
                 };
-                self.sprite(scene, tile, shape, glyph.color.a * opacity);
+                self.sprite(scene, glyph.mask.tile, shape, glyph.color.a * opacity);
             } else {
-                scene.insert_primitive(MonochromeSprite {
-                    order: 0,
-                    animation: SpriteAnimationId::NONE,
-                    tile,
-                    bounds,
-                    content_mask,
-                    color: glyph.color.opacity(alpha),
-                    transformation: Default::default(),
-                });
+                scene.insert_primitive(monochrome(glyph, bounds));
             }
         }
         scene.pop_layer();
-        retained.push(glyphs.clone());
     }
 
     fn paint_drop_shadows(self, scene: &mut Scene, shape: Shape, p: &[u8]) {

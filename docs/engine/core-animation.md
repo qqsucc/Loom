@@ -119,6 +119,18 @@ When the bundle is missing or a window gets no GPUI surface, `LoomGPUIHost.retur
 
 An unsupported gradient or unsupported geometry displays a two-point magenta border and logs `Loom GPUI unsupported` with the reason. Try three `loadingColors` stops. The adapter accepts centered circles up to 1024 device pixels, vertical two-stop paint and at most 128 arcs. The diagnostic applies to the migrated slice. A missing capability must never silently switch that slice back to CA in Debug.
 
+### Windows without a layer tree
+
+In Debug and bench builds with `LOOM_BACKEND=gpui`, a `LoomView` that is its window's content view draws a covered document without building layers. `LoomScreen` is portable: `Painter` walks the elements and animates them with the curves, keyframes and transitions of `LoomCoreAnimation` and `LoomCore`. `GPUIDirectScreen` supplies the host's images, icons, Core Text glyphs, video frames and stickers and writes `GPUIItem`s. Each list row keeps its items as a run, so scrolling rewrites one transform and a moving row patches its own transforms.
+
+`ScreenCoverage` lists what the painter can draw. The first live element outside that list, such as a text field, glass, a story ring or a custom shader, returns the view to Core Animation and `GPUIMirror` until the document is loaded again. Nested Loom views always keep their layers. `textMorph` cross-fades here instead of moving glyphs. Set `LOOM_GPUI_DIRECT=0` to keep the mirror for every window.
+
+`GPUIDirectParityTests` compares both paths at rest and during animation:
+
+```sh
+LOOM_GPUI_BUNDLE="$PWD/Devkit/gpui/target/LoomGPUI.bundle" swift test --filter GPUIDirectParityTests
+```
+
 ## GPUI on Linux and Windows
 
 [Zed at 424843ec](https://github.com/zed-industries/zed/blob/424843ec7fd80495be12ed3d7daaa4f4dbc4dacf/Cargo.toml#L508-L515) pins [gpui and gpui_platform at ae352876](https://github.com/zed-industries/gpui/tree/ae352876787d0f3ec39592b7ba8fc6186eb4700e/crates). The [Mac adapter manifest](../../Devkit/gpui/Cargo.toml) pins gpui and gpui_renderer_metal to `ae352876787d0f3ec39592b7ba8fc6186eb4700e` with a committed Cargo.lock. Keep every platform crate on this same revision. Build the adapter separately from SwiftPM on Linux and Windows. Enable the image feature and the selected Linux window systems. Only the separately built Mac Debug bundle needs Cargo on Apple hosts. Update in a dedicated change with a reviewed lockfile diff, both builds, ABI checks, fixed-time image and text fixtures, frame and memory measurements and a rollback to the previous pin if any regress.

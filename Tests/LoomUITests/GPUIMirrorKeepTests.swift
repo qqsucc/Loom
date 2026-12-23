@@ -47,7 +47,7 @@ final class GPUIMirrorKeepTests: XCTestCase {
         encoder.begin(sequence: 1, time: 1)
         for item in mirror.items { encoder.draw(item) }
         encoder.end()
-        let full = Array(records(encoder.take().reduce(into: Data()) { $0.append($1) }).dropFirst().dropLast())
+        let full = Array(records(encoder.take().reduce(into: Data()) { $0.append($1 as Data) }).dropFirst().dropLast())
         guard !frame.isUnchanged else { return XCTAssertEqual(shown, full, step, line: line) }
         let sent = records(frame.data)
         var result: [[UInt8]] = []

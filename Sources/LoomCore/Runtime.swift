@@ -778,6 +778,20 @@ public final class Element {
         get { bit(Element.mayPaintBit) }
         set { setBit(Element.mayPaintBit, newValue) }
     }
+    package var ownsLayer: Bool {
+        switch kind {
+        case .text, .image, .toggle, .slider, .stepSlider, .media, .progress, .spinner, .scroll, .hscroll, .rect, .circle, .divider, .textField, .scene3D, .particles, .segments, .svg, .radialProgress, .infiniteProgress, .voiceBlob, .pieChart, .searchField, .tokenField, .fireTimer, .timePicker, .waveform, .colorPicker, .codeField, .keyEntry, .chart, .chartPreview, .chartLegend:
+            return true
+        case .vstack, .hstack, .zstack, .list, .hlist, .grid, .wrap, .button, .fits:
+            if mayPaint || kind == .button { return true }
+            return style.needsLayer
+        case .storyRing, .glassWave:
+            return true
+        case .spacer, .conditional, .forEach, .group, .bind:
+            return false
+        }
+    }
+
     public var cullPlain: UInt16 {
         get { storedCullPlain }
         set { storedCullPlain = newValue }

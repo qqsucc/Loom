@@ -225,6 +225,7 @@ extension LoomLayerScrollMotion {
         if e.overscrollY != 0, !touching, !startPhysicsGlide(e, velocity: 0) {
             place(e, min(max(0, e.scrollOffset.y), e.maxScrollOffset), force: true)
         }
+        view?.resumeDirectPlayback()
     }
 
     private func finishGlideStream() {
@@ -237,6 +238,7 @@ extension LoomLayerScrollMotion {
         glide.release()
         latched = nil
         endLive(s, e)
+        view?.resumeDirectPlayback()
     }
 
     func resetGlide(_ e: Element) {
